@@ -88,9 +88,8 @@ public class InventoryService {
         requireFarm(farmId);
         String brand = required(request.brandName(), "Product or brand name is required");
         String unit = normalizeUnit(request.stockUnit());
-        if (Boolean.FALSE.equals(request.allowFractionalQuantity()) && request.openingQuantity() != null
-                && request.openingQuantity().stripTrailingZeros().scale() > 0) {
-            throw new BadRequestException("Opening quantity must use whole units for this product");
+        if (request.openingQuantity() != null && request.openingQuantity().stripTrailingZeros().scale() > 0) {
+            throw new BadRequestException("Starting stock must use whole units");
         }
         BigDecimal opening = normalize(request.openingQuantity());
         FarmProduct product = new FarmProduct();
@@ -132,6 +131,26 @@ public class InventoryService {
         FarmProduct product = productRepository.findByIdAndFarmIdForUpdate(productId, farmId)
                 .orElseThrow(() -> new NotFoundException("Product not found"));
         product.setReorderLevel(level == null ? null : nonNegative(level, "Reorder level cannot be negative"));
+        return FarmProductResponse.from(productRepository.save(product));
+    }
+
+    @Transactional
+    public FarmProductResponse updateProduct(Long farmId, Long productId, UpdateFarmProductRequest request) {
+        requireFarm(farmId);
+        FarmProduct product = productRepository.findByIdAndFarmIdForUpdate(productId, farmId)
+                .orElseThrow(() -> new NotFoundException("Product not found"));
+        if (Boolean.FALSE.equals(request.allowFractionalQuantity())
+                && product.getStockOnHand().stripTrailingZeros().scale() > 0) {
+            throw new BadRequestException("Whole units cannot be enabled while current stock contains a fraction");
+        }
+        product.setProductType(request.productType());
+        product.setBrandName(required(request.brandName(), "Product or brand name is required"));
+        product.setProductName(trim(request.productName()));
+        product.setPackageDescription(trim(request.packageDescription()));
+        product.setStockUnit(normalizeUnit(request.stockUnit()));
+        product.setReorderLevel(request.reorderLevel() == null ? null
+                : nonNegative(request.reorderLevel(), "Reorder level cannot be negative"));
+        product.setAllowFractionalQuantity(request.allowFractionalQuantity());
         return FarmProductResponse.from(productRepository.save(product));
     }
 
@@ -280,6 +299,95 @@ public class InventoryService {
         return InventoryMovementResponse.from(saveMovement(farmId, product, type, delta,
                 dateInstant(request.occurredOn()), null, null, null, null, required(request.reason(), "Adjustment reason is required"), userId, operationId,
                 unitCost, valueDelta, costStatus), product);
+    }
+
+    @Transactional
+    public InventoryMovementResponse updateStockIn(Long farmId, Long userId, Long movementId,
+                                                   UpdateStockMovementRequest request) {
+        requireFarm(farmId);
+        InventoryMovement movement = movementRepository.findByIdAndFarmIdForUpdate(movementId, farmId)
+                .orElseThrow(() -> new NotFoundException("Stock movement not found"));
+        if (movement.getMovementType() != InventoryMovementType.STOCK_IN) throw new BadRequestException("Only stock purchases can be edited here");
+
+        FarmProduct product = productRepository.findByIdAndFarmIdForUpdate(movement.getFarmProductId(), farmId)
+                .orElseThrow(() -> new NotFoundException("Product not found"));
+        BigDecimal newQuantity = positive(request.quantity(), "Stock quantity must be greater than zero");
+        if (!product.isAllowFractionalQuantity() && newQuantity.stripTrailingZeros().scale() > 0) {
+            throw new BadRequestException("Stock quantity must use whole units for this product");
+        }
+        BigDecimal newUnitCost = request.purchaseUnitCost();
+        boolean freeOfCharge = Boolean.TRUE.equals(request.freeOfCharge());
+        if (freeOfCharge) {
+            if (newUnitCost != null && newUnitCost.signum() != 0) {
+                throw new BadRequestException("Free or donated stock must have a zero price per unit");
+            }
+            newUnitCost = BigDecimal.ZERO;
+        } else if (newUnitCost == null || newUnitCost.signum() <= 0) {
+            throw new BadRequestException("Enter a purchase price greater than zero per " + product.getStockUnit());
+        }
+        newUnitCost = newUnitCost.setScale(COST_SCALE, RoundingMode.HALF_UP);
+
+        BigDecimal oldQuantity = movement.getQuantityDelta().abs().setScale(SCALE, RoundingMode.HALF_UP);
+        BigDecimal oldUnitCost = movement.getUnitCostSnapshot();
+        BigDecimal currentQuantity = product.getStockOnHand();
+        BigDecimal finalQuantity = currentQuantity.subtract(oldQuantity).add(newQuantity).setScale(SCALE, RoundingMode.HALF_UP);
+        if (finalQuantity.signum() < 0) {
+            throw new ConflictException("This stock was already used. The edit would make stock negative; use a current stock adjustment instead");
+        }
+        if (oldUnitCost == null || product.getAverageUnitCost() == null) {
+            if (currentQuantity.signum() != 0 && oldUnitCost == null) {
+                throw new ConflictException("This stock entry has no cost history that can be edited safely");
+            }
+        }
+
+        BigDecimal currentValue = product.getAverageUnitCost() == null
+                ? BigDecimal.ZERO : currentQuantity.multiply(product.getAverageUnitCost());
+        BigDecimal oldValue = oldUnitCost == null ? BigDecimal.ZERO : oldQuantity.multiply(oldUnitCost);
+        BigDecimal newValue = newQuantity.multiply(newUnitCost);
+        BigDecimal finalValue = currentValue.subtract(oldValue).add(newValue).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        if (finalValue.signum() < 0) {
+            throw new ConflictException("The edit would create a negative inventory value");
+        }
+
+        BigDecimal newTotalCost = newQuantity.multiply(newUnitCost).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        Long financialTransactionId = movement.getFinancialTransactionId();
+        if (!freeOfCharge) {
+            LocalDate stockDate = request.stockDate() == null ? LocalDate.now() : request.stockDate();
+            FinancialTransactionResponse transaction = financialTransactionId == null
+                    ? financeService.createInventoryPurchase(farmId, userId,
+                            new CreateFinancialTransactionRequest(null, null, stockDate,
+                                    FinanceTransactionType.EXPENSE, product.getProductType().name(), newTotalCost,
+                                    "PHP", trim(request.supplier()), trim(request.notes()), "INVENTORY_PURCHASE", UUID.randomUUID()))
+                    : financeService.updateInventoryPurchase(financialTransactionId, farmId, userId, stockDate,
+                            product.getProductType().name(), newTotalCost, trim(request.supplier()), trim(request.notes()), UUID.randomUUID());
+            financialTransactionId = transaction.id();
+        } else if (financialTransactionId != null) {
+            financeService.voidInventoryPurchase(financialTransactionId, farmId,
+                    "Stock entry updated to free or donated stock");
+        }
+
+        product.setStockOnHand(finalQuantity);
+        if (finalQuantity.signum() == 0) {
+            product.setAverageUnitCost(null);
+            product.setValuationStatus(InventoryValuationStatus.UNVALUED);
+        } else {
+            BigDecimal finalAverage = finalValue.divide(finalQuantity, COST_SCALE, RoundingMode.HALF_UP);
+            product.setAverageUnitCost(finalAverage);
+            product.setValuationStatus(finalAverage.signum() == 0 ? InventoryValuationStatus.FREE : InventoryValuationStatus.VALUED);
+        }
+        product.touch();
+        productRepository.save(product);
+        movement.setQuantityDelta(newQuantity.setScale(SCALE, RoundingMode.HALF_UP));
+        movement.setBalanceAfter(finalQuantity);
+        movement.setUnitCostSnapshot(newUnitCost);
+        movement.setInventoryValueDelta(newTotalCost);
+        movement.setCostStatus(freeOfCharge ? InventoryValuationStatus.FREE : InventoryValuationStatus.VALUED);
+        movement.setCostedAt(Instant.now());
+        movement.setOccurredAt(dateInstant(request.stockDate()));
+        movement.setFinancialTransactionId(freeOfCharge ? null : financialTransactionId);
+        movement.setReason(trim(request.notes()));
+        movement.setRecordedBy(userId);
+        return InventoryMovementResponse.from(movementRepository.save(movement), product);
     }
 
     @Transactional(readOnly = true)

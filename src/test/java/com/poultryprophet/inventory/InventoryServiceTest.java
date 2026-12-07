@@ -69,20 +69,77 @@ class InventoryServiceTest {
     }
 
     @Test
-    void preservesFractionalOpeningAndStockInForFractionalProduct() {
+    void keepsStartingStockWholeWhileAllowingFractionalPurchasesLater() {
         when(productRepository.save(any(FarmProduct.class))).thenAnswer(invocation -> { FarmProduct p=invocation.getArgument(0); if(p.getId()==null) p.setId(10L); return p; });
         when(movementRepository.save(any(InventoryMovement.class))).thenAnswer(invocation -> invocation.getArgument(0));
         var service = new InventoryService(productRepository, movementRepository, batchService, financeService);
         var request = new com.poultryprophet.inventory.dto.CreateFarmProductRequest(com.poultryprophet.input.InputProductType.FEED,
-                "Feed", null, null, "kg", new BigDecimal("1.5"), new BigDecimal("10"), null, true);
-        assertThat(service.createProduct(3L, 7L, request).stockOnHand()).isEqualByComparingTo("1.5");
-        FarmProduct product = product("kg", "1.5");
+                "Feed", null, null, "kg", new BigDecimal("1"), new BigDecimal("10"), null, true);
+        assertThat(service.createProduct(3L, 7L, request).stockOnHand()).isEqualByComparingTo("1");
+        FarmProduct product = product("kg", "1");
         product.setAverageUnitCost(BigDecimal.TEN);
         product.setValuationStatus(InventoryValuationStatus.VALUED);
         when(productRepository.findByIdAndFarmIdForUpdate(10L, 3L)).thenReturn(Optional.of(product));
         service.stockIn(3L, 7L, 10L, new com.poultryprophet.inventory.dto.StockInRequest(new BigDecimal("0.5"), null,
                 BigDecimal.ZERO, null, null, false, true, null, UUID.randomUUID(), null));
-        assertThat(product.getStockOnHand()).isEqualByComparingTo("2.000");
+        assertThat(product.getStockOnHand()).isEqualByComparingTo("1.500");
+    }
+
+    @Test
+    void updatesProductDetailsWithoutChangingStock() {
+        FarmProduct product = product("vial", "5");
+        product.setBrandName("Old name");
+        product.setAllowFractionalQuantity(true);
+        when(productRepository.findByIdAndFarmIdForUpdate(10L, 3L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(FarmProduct.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var result = new InventoryService(productRepository, movementRepository, batchService, financeService)
+                .updateProduct(3L, 10L, new com.poultryprophet.inventory.dto.UpdateFarmProductRequest(
+                        com.poultryprophet.input.InputProductType.MEDICINE, "Corrected name", "Generic", "Box of 10",
+                        "bottle", new BigDecimal("2"), false));
+
+        assertThat(result.brandName()).isEqualTo("Corrected name");
+        assertThat(result.productName()).isEqualTo("Generic");
+        assertThat(result.stockUnit()).isEqualTo("bottle");
+        assertThat(result.stockOnHand()).isEqualByComparingTo("5");
+        assertThat(product.isAllowFractionalQuantity()).isFalse();
+        verifyNoInteractions(financeService, movementRepository);
+    }
+
+    @Test
+    void updatesStockPurchaseInPlaceAndFinance() {
+        FarmProduct product = product("vial", "10");
+        product.setAverageUnitCost(new BigDecimal("10"));
+        product.setValuationStatus(InventoryValuationStatus.VALUED);
+        InventoryMovement original = new InventoryMovement();
+        original.setId(77L);
+        original.setFarmId(3L);
+        original.setFarmProductId(10L);
+        original.setMovementType(InventoryMovementType.STOCK_IN);
+        original.setQuantityDelta(new BigDecimal("5"));
+        original.setUnitCostSnapshot(new BigDecimal("10"));
+        original.setInventoryValueDelta(new BigDecimal("50"));
+        original.setCostStatus(InventoryValuationStatus.VALUED);
+        original.setFinancialTransactionId(44L);
+
+        when(movementRepository.findByIdAndFarmIdForUpdate(77L, 3L)).thenReturn(Optional.of(original));
+        when(productRepository.findByIdAndFarmIdForUpdate(10L, 3L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(FarmProduct.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(movementRepository.save(any(InventoryMovement.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(financeService.updateInventoryPurchase(anyLong(), anyLong(), anyLong(), any(), any(), any(), any(), any(), any())).thenReturn(
+                new FinancialTransactionResponse(99L, null, null, null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, null));
+
+        var result = new InventoryService(productRepository, movementRepository, batchService, financeService)
+                .updateStockIn(3L, 7L, 77L, new com.poultryprophet.inventory.dto.UpdateStockMovementRequest(
+                        new BigDecimal("4"), null, new BigDecimal("12"), false, "Supplier", "Corrected note"));
+
+        assertThat(result.id()).isEqualTo(77L);
+        assertThat(result.quantityDelta()).isEqualByComparingTo("4");
+        assertThat(product.getStockOnHand()).isEqualByComparingTo("9");
+        assertThat(product.getAverageUnitCost()).isEqualByComparingTo("10.888889");
+        verify(financeService).updateInventoryPurchase(eq(44L), eq(3L), eq(7L), any(), eq("OTHER"), eq(new BigDecimal("48.00")), eq("Supplier"), eq("Corrected note"), any());
+        verify(movementRepository, times(1)).save(any(InventoryMovement.class));
     }
 
     @Test

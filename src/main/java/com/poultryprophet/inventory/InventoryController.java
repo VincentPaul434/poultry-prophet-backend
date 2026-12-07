@@ -60,6 +60,19 @@ public class InventoryController {
         return service.setReorderLevel(principal.getFarmId(), productId, request.reorderLevel());
     }
 
+    @PatchMapping("/products/{productId}")
+    @PreAuthorize("hasRole('MANAGER')")
+    public FarmProductResponse updateProduct(@PathVariable Long productId,
+                                             @Valid @RequestBody UpdateFarmProductRequest request,
+                                             @RequestHeader(value = "Idempotency-Key", required = false) UUID operationId,
+                                             @AuthenticationPrincipal CustomUserDetails principal) {
+        if (operationId == null) return service.updateProduct(principal.getFarmId(), productId, request);
+        var identity = new CommandReceiptService.CommandIdentity(operationId, 1, principal.getFarmId(), principal.getId(),
+                "INVENTORY_PRODUCT_UPDATE", "FARM_PRODUCT", productId);
+        return receipts.executeOnce(identity, mapper.valueToTree(request), FarmProductResponse.class,
+                () -> service.updateProduct(principal.getFarmId(), productId, request)).outcome();
+    }
+
     @PostMapping("/products/{productId}/stock-ins")
     @PreAuthorize("hasRole('MANAGER')")
     public InventoryMovementResponse stockIn(@PathVariable Long productId, @Valid @RequestBody StockInRequest request,
@@ -80,6 +93,14 @@ public class InventoryController {
                 "INVENTORY_ADJUSTMENT", "FARM_PRODUCT", productId);
         return receipts.executeOnce(identity, mapper.valueToTree(request), InventoryMovementResponse.class,
                 () -> service.adjust(principal.getFarmId(), principal.getId(), productId, request)).outcome();
+    }
+
+    @PatchMapping("/movements/{movementId}")
+    @PreAuthorize("hasRole('MANAGER')")
+    public InventoryMovementResponse updateStock(@PathVariable Long movementId,
+                                                 @Valid @RequestBody UpdateStockMovementRequest request,
+                                                 @AuthenticationPrincipal CustomUserDetails principal) {
+        return service.updateStockIn(principal.getFarmId(), principal.getId(), movementId, request);
     }
 
     @GetMapping("/movements")

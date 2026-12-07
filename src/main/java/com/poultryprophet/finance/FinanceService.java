@@ -140,6 +140,52 @@ public class FinanceService {
         return FinancialTransactionResponse.from(repository.save(tx));
     }
 
+    /** Updates the finance row linked to an edited inventory purchase. */
+    @Transactional
+    public FinancialTransactionResponse updateInventoryPurchase(Long id, Long farmId, Long userId,
+                                                                 LocalDate transactionDate, String category,
+                                                                 BigDecimal amount, String supplier, String notes,
+                                                                 UUID replacementOperationId) {
+        FinancialTransaction tx = repository.findByIdAndFarmIdForUpdate(id, farmId)
+                .orElseThrow(() -> new NotFoundException("Financial transaction " + id + " not found"));
+        if (!"INVENTORY_PURCHASE".equals(tx.getSourceType())
+                || tx.getBatchId() != null
+                || tx.getType() != FinanceTransactionType.EXPENSE) {
+            throw new BadRequestException("Only inventory purchases can be edited here");
+        }
+        String effectiveSupplier = supplier == null ? tx.getCounterparty() : trim(supplier);
+        String effectiveNotes = notes == null ? tx.getDescription() : trim(notes);
+        if (tx.getStatus() == FinanceTransactionStatus.VOIDED) {
+            return createInventoryPurchase(farmId, userId, new CreateFinancialTransactionRequest(
+                    null, null, transactionDate, FinanceTransactionType.EXPENSE, category, amount,
+                    "PHP", effectiveSupplier, effectiveNotes, "INVENTORY_PURCHASE", replacementOperationId));
+        }
+        tx.setTransactionDate(transactionDate);
+        tx.setCategory(category.trim());
+        tx.setAmount(amount);
+        tx.setCounterparty(effectiveSupplier);
+        tx.setDescription(effectiveNotes);
+        tx.setUpdatedAt(java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        return FinancialTransactionResponse.from(repository.save(tx));
+    }
+
+    /** Voids the linked expense when an edited stock entry becomes free or donated. */
+    @Transactional
+    public FinancialTransactionResponse voidInventoryPurchase(Long id, Long farmId, String reason) {
+        FinancialTransaction tx = repository.findByIdAndFarmIdForUpdate(id, farmId)
+                .orElseThrow(() -> new NotFoundException("Financial transaction " + id + " not found"));
+        if (!"INVENTORY_PURCHASE".equals(tx.getSourceType())
+                || tx.getBatchId() != null
+                || tx.getType() != FinanceTransactionType.EXPENSE) {
+            throw new BadRequestException("Only inventory purchases can be edited here");
+        }
+        if (tx.getStatus() == FinanceTransactionStatus.VOIDED) return FinancialTransactionResponse.from(tx);
+        tx.setStatus(FinanceTransactionStatus.VOIDED);
+        tx.setVoidReason(trim(reason));
+        tx.setUpdatedAt(java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        return FinancialTransactionResponse.from(repository.save(tx));
+    }
+
     @Transactional(readOnly = true)
     public void validateInventoryPurchaseReplay(Long farmId, Long id, String supplier) {
         FinancialTransaction tx = repository.findByIdAndFarmId(id, farmId)

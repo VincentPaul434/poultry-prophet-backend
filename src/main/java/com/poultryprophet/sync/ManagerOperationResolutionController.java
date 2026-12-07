@@ -9,6 +9,7 @@ import com.poultryprophet.finance.dto.CreateFinancialTransactionRequest;
 import com.poultryprophet.inventory.dto.CreateFarmProductRequest;
 import com.poultryprophet.inventory.dto.InventoryAdjustmentRequest;
 import com.poultryprophet.inventory.dto.StockInRequest;
+import com.poultryprophet.inventory.dto.UpdateFarmProductRequest;
 import com.poultryprophet.security.CustomUserDetails;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -64,6 +65,11 @@ public class ManagerOperationResolutionController {
                     if (!"farm".equals(request.targetId())) throw new BadRequestException("Request target does not match its details");
                     var body = mapper.treeToValue(request.payload(), CreateFarmProductRequest.class);
                     yield new Bound("INVENTORY_PRODUCT_CREATE", "FARM", farmId, mapper.valueToTree(body));
+                }
+                case "PRODUCT_UPDATE" -> {
+                    long productId = positiveId(request.targetId());
+                    var body = mapper.treeToValue(request.payload(), UpdateFarmProductRequest.class);
+                    yield new Bound("INVENTORY_PRODUCT_UPDATE", "FARM_PRODUCT", productId, mapper.valueToTree(body));
                 }
                 case "STOCK_IN" -> {
                     long productId = positiveId(request.targetId());

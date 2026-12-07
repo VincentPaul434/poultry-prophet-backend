@@ -2,14 +2,20 @@ package com.poultryprophet.inventory;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface InventoryMovementRepository extends JpaRepository<InventoryMovement, Long>, JpaSpecificationExecutor<InventoryMovement> {
     Optional<InventoryMovement> findByOperationId(UUID operationId);
+    Optional<InventoryMovement> findByIdAndFarmId(Long id, Long farmId);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from InventoryMovement m where m.id = :id and m.farmId = :farmId")
+    Optional<InventoryMovement> findByIdAndFarmIdForUpdate(@Param("id") Long id, @Param("farmId") Long farmId);
     List<InventoryMovement> findByFarmIdAndFarmProductIdOrderByOccurredAtDescCreatedAtDesc(Long farmId, Long productId);
     List<InventoryMovement> findByFarmIdAndBatchIdOrderByOccurredAtDescCreatedAtDesc(Long farmId, Long batchId);
     List<InventoryMovement> findByFarmIdOrderByOccurredAtDescCreatedAtDesc(Long farmId);

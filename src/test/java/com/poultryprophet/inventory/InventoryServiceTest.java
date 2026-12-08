@@ -30,6 +30,46 @@ class InventoryServiceTest {
     @Mock private FinanceService financeService;
 
     @Test
+    void productListMarksPreviouslyAddedStockEvenWhenBalanceIsZero() {
+        FarmProduct stocked = product("vial", "0");
+        FarmProduct empty = product("bag", "0");
+        empty.setId(11L);
+        when(productRepository.findByFarmIdOrderByActiveDescBrandNameAsc(3L)).thenReturn(java.util.List.of(stocked, empty));
+        when(movementRepository.findProductsWithStockAdded(eq(3L), any())).thenReturn(java.util.List.of(10L));
+        var products = new InventoryService(productRepository, movementRepository, batchService, financeService).listProducts(3L, true);
+        assertThat(products.get(0).hasStockAdded()).isTrue();
+        assertThat(products.get(1).hasStockAdded()).isFalse();
+    }
+
+    @Test
+    void correctsStockAndCostTogetherWithAuditMovement() {
+        FarmProduct product = product("vial", "10");
+        product.setAverageUnitCost(new BigDecimal("10"));
+        product.setValuationStatus(InventoryValuationStatus.VALUED);
+        when(productRepository.findByIdAndFarmIdForUpdate(10L, 3L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(FarmProduct.class))).thenAnswer(i -> i.getArgument(0));
+        when(movementRepository.save(any(InventoryMovement.class))).thenAnswer(i -> i.getArgument(0));
+        var request = new com.poultryprophet.inventory.dto.InventoryAdjustmentRequest(new BigDecimal("-2"), "Correction", null, UUID.randomUUID(), new BigDecimal("12"), new BigDecimal("10"), new BigDecimal("10"));
+        var result = new InventoryService(productRepository, movementRepository, batchService, financeService).adjust(3L, 7L, 10L, request);
+        assertThat(product.getStockOnHand()).isEqualByComparingTo("8");
+        assertThat(product.getAverageUnitCost()).isEqualByComparingTo("12");
+        assertThat(result.inventoryValueDelta()).isEqualByComparingTo("-4");
+        verify(movementRepository).save(argThat(m -> m.getMovementType() == InventoryMovementType.STOCK_CORRECTION));
+        verifyNoInteractions(financeService);
+    }
+
+    @Test
+    void rejectsCostCorrectionWhenStockChanged() {
+        FarmProduct product = product("vial", "9");
+        product.setAverageUnitCost(BigDecimal.TEN);
+        when(productRepository.findByIdAndFarmIdForUpdate(10L, 3L)).thenReturn(Optional.of(product));
+        var request = new com.poultryprophet.inventory.dto.InventoryAdjustmentRequest(BigDecimal.ZERO, "Correction", null, UUID.randomUUID(), new BigDecimal("12"), new BigDecimal("10"), BigDecimal.TEN);
+        assertThatThrownBy(() -> new InventoryService(productRepository, movementRepository, batchService, financeService).adjust(3L, 7L, 10L, request))
+                .isInstanceOf(com.poultryprophet.common.ConflictException.class);
+        verify(movementRepository, never()).save(any(InventoryMovement.class));
+    }
+
+    @Test
     void openingBalanceIsAppliedExactlyOnce() {
         when(productRepository.save(any(FarmProduct.class))).thenAnswer(invocation -> { FarmProduct product=invocation.getArgument(0); if(product.getId()==null) product.setId(10L); return product; });
         when(movementRepository.save(any(InventoryMovement.class))).thenAnswer(invocation -> invocation.getArgument(0));

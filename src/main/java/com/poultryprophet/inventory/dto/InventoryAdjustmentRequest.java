@@ -10,5 +10,12 @@ public record InventoryAdjustmentRequest(
         @NotNull BigDecimal quantityDelta,
         @NotBlank String reason,
         LocalDate occurredOn,
-        UUID operationId
-) {}
+        UUID operationId,
+        BigDecimal correctedUnitCost,
+        BigDecimal expectedStockOnHand,
+        BigDecimal expectedUnitCost
+) {
+    public InventoryAdjustmentRequest(BigDecimal quantityDelta, String reason, LocalDate occurredOn, UUID operationId) {
+        this(quantityDelta, reason, occurredOn, operationId, null, null, null);
+    }
+}

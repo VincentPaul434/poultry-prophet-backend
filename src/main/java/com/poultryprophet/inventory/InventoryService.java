@@ -69,7 +69,8 @@ public class InventoryService {
                 ? productRepository.findByFarmIdOrderByActiveDescBrandNameAsc(farmId)
                 : productRepository.findByFarmIdAndActiveOrderByBrandNameAsc(farmId, true);
         var demoProductIds = new java.util.HashSet<>(movementRepository.findProductsWithDemoStockHistory(farmId, InventoryMovementType.STOCK_IN));
-        return products.stream().map(product -> FarmProductResponse.from(product, demoProductIds.contains(product.getId()))).toList();
+        var stockedIds = new java.util.HashSet<>(movementRepository.findProductsWithStockAdded(farmId, List.of(InventoryMovementType.OPENING_BALANCE, InventoryMovementType.STOCK_IN)));
+        return products.stream().map(product -> FarmProductResponse.from(product, demoProductIds.contains(product.getId()), stockedIds.contains(product.getId()))).toList();
     }
 
     @Transactional(readOnly = true)
@@ -286,13 +287,33 @@ public class InventoryService {
         InventoryMovement duplicate = movementRepository.findByOperationId(operationId).orElse(null);
         if (duplicate != null) return adjustmentReplay(farmId, productId, request, duplicate);
         BigDecimal delta = normalize(request.quantityDelta());
-        if (delta.signum() == 0) throw new BadRequestException("Adjustment cannot be zero");
+        if (delta.signum() == 0 && request.correctedUnitCost() == null) throw new BadRequestException("Adjustment cannot be zero");
         FarmProduct product = productRepository.findByIdAndFarmIdForUpdate(productId, farmId)
                 .orElseThrow(() -> new NotFoundException("Product not found"));
         duplicate = movementRepository.findByOperationId(operationId).orElse(null);
         if (duplicate != null) return adjustmentReplay(farmId, productId, request, duplicate);
         if (product.getStockOnHand().add(delta).signum() < 0) throw new BadRequestException("Adjustment cannot make stock negative");
-        InventoryMovementType type = delta.signum() > 0 ? InventoryMovementType.ADJUSTMENT_IN : InventoryMovementType.ADJUSTMENT_OUT;
+        if (request.correctedUnitCost() != null) {
+            BigDecimal cost = request.correctedUnitCost().setScale(COST_SCALE, RoundingMode.HALF_UP);
+            if (cost.signum() < 0) throw new BadRequestException("Cost cannot be negative");
+            if (request.expectedStockOnHand() == null || product.getStockOnHand().compareTo(request.expectedStockOnHand()) != 0
+                    || !sameCost(product.getAverageUnitCost(), request.expectedUnitCost())) {
+                throw new ConflictException("Stock changed since this form was opened. Refresh and try again");
+            }
+            BigDecimal finalQuantity = product.getStockOnHand().add(delta);
+            if (finalQuantity.signum() <= 0) throw new BadRequestException("Stock must be greater than zero to set a cost");
+            if (!product.isAllowFractionalQuantity() && finalQuantity.stripTrailingZeros().scale() > 0) throw new BadRequestException("Stock quantity must use whole units");
+            BigDecimal oldCost = product.getAverageUnitCost();
+            BigDecimal oldValue = oldCost == null ? null : product.getStockOnHand().multiply(oldCost);
+            BigDecimal valueDelta = oldValue == null ? null : finalQuantity.multiply(cost).subtract(oldValue);
+            String reason = required(request.reason(), "Adjustment reason is required");
+            product.setAverageUnitCost(cost);
+            product.setValuationStatus(cost.signum() == 0 ? InventoryValuationStatus.FREE : InventoryValuationStatus.VALUED);
+            return InventoryMovementResponse.from(saveMovement(farmId, product, InventoryMovementType.STOCK_CORRECTION, delta,
+                    dateInstant(request.occurredOn()), null, null, null, null, reason, userId, operationId,
+                    cost, valueDelta, product.getValuationStatus()), product);
+        }
+        InventoryMovementType type = request.correctedUnitCost() != null ? InventoryMovementType.STOCK_CORRECTION : delta.signum() > 0 ? InventoryMovementType.ADJUSTMENT_IN : InventoryMovementType.ADJUSTMENT_OUT;
         BigDecimal unitCost = product.getAverageUnitCost();
         InventoryValuationStatus costStatus = product.getValuationStatus() == null ? InventoryValuationStatus.UNVALUED : product.getValuationStatus();
         BigDecimal valueDelta = unitCost == null ? null : delta.abs().multiply(unitCost).setScale(MONEY_SCALE, RoundingMode.HALF_UP).multiply(delta.signum() > 0 ? BigDecimal.ONE : BigDecimal.ONE.negate());
@@ -455,13 +476,18 @@ public class InventoryService {
     private InventoryMovementResponse adjustmentReplay(Long farmId, Long productId,
                                                         InventoryAdjustmentRequest request, InventoryMovement movement) {
         BigDecimal delta = normalize(request.quantityDelta());
-        InventoryMovementType type = delta.signum() > 0 ? InventoryMovementType.ADJUSTMENT_IN : InventoryMovementType.ADJUSTMENT_OUT;
+        InventoryMovementType type = request.correctedUnitCost() != null ? InventoryMovementType.STOCK_CORRECTION : delta.signum() > 0 ? InventoryMovementType.ADJUSTMENT_IN : InventoryMovementType.ADJUSTMENT_OUT;
         if (!sameMovement(movement, farmId, productId, type, delta)
+                || (request.correctedUnitCost() != null && !sameCost(request.correctedUnitCost().setScale(COST_SCALE, RoundingMode.HALF_UP), movement.getUnitCostSnapshot()))
                 || !Objects.equals(trim(request.reason()), movement.getReason())
                 || (request.occurredOn() != null && !dateInstant(request.occurredOn()).equals(movement.getOccurredAt()))) {
             throw new ConflictException("Operation ID already belongs to a different inventory movement");
         }
         return InventoryMovementResponse.from(movement);
+    }
+
+    private boolean sameCost(BigDecimal left, BigDecimal right) {
+        return left == null ? right == null : right != null && left.compareTo(right) == 0;
     }
 
     private InventoryMovementResponse stockInReplay(Long farmId, Long userId, Long productId, StockInRequest request,

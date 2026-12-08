@@ -8,25 +8,28 @@ public record FarmProductResponse(
         Long id, Long farmId, InputProductType productType, String brandName, String productName,
         String packageDescription, String stockUnit, BigDecimal stockOnHand, BigDecimal reorderLevel,
         BigDecimal averageUnitCost, BigDecimal inventoryValue, String currency, String valuationStatus,
-        boolean lowStock, boolean allowFractionalQuantity, boolean active, boolean demoStockHistory
+        boolean lowStock, boolean allowFractionalQuantity, boolean active, boolean demoStockHistory, boolean hasStockAdded
 ) {
     public FarmProductResponse(Long id, Long farmId, InputProductType productType, String brandName, String productName,
             String packageDescription, String stockUnit, BigDecimal stockOnHand, BigDecimal reorderLevel,
             BigDecimal averageUnitCost, BigDecimal inventoryValue, String currency, String valuationStatus,
             boolean lowStock, boolean allowFractionalQuantity, boolean active) {
         this(id, farmId, productType, brandName, productName, packageDescription, stockUnit, stockOnHand, reorderLevel,
-                averageUnitCost, inventoryValue, currency, valuationStatus, lowStock, allowFractionalQuantity, active, false);
+                averageUnitCost, inventoryValue, currency, valuationStatus, lowStock, allowFractionalQuantity, active, false, false);
     }
     public FarmProductResponse forRole(com.poultryprophet.user.Role role) {
         if (role == com.poultryprophet.user.Role.MANAGER) return this;
         return new FarmProductResponse(id, farmId, productType, brandName, productName, packageDescription,
                 stockUnit, stockOnHand, reorderLevel, null, null, null, null, lowStock,
-                allowFractionalQuantity, active, demoStockHistory);
+                allowFractionalQuantity, active, demoStockHistory, hasStockAdded);
     }
     public static FarmProductResponse from(FarmProduct product) {
         return from(product, false);
     }
     public static FarmProductResponse from(FarmProduct product, boolean demoStockHistory) {
+        return from(product, demoStockHistory, false);
+    }
+    public static FarmProductResponse from(FarmProduct product, boolean demoStockHistory, boolean hasStockAdded) {
         boolean low = product.getReorderLevel() != null
                 && product.getStockOnHand().compareTo(product.getReorderLevel()) <= 0;
         BigDecimal inventoryValue = product.getAverageUnitCost() == null ? null
@@ -35,6 +38,6 @@ public record FarmProductResponse(
                 product.getBrandName(), product.getProductName(), product.getPackageDescription(),
                 product.getStockUnit(), product.getStockOnHand(), product.getReorderLevel(), product.getAverageUnitCost(),
                 inventoryValue, product.getCurrency(), product.getValuationStatus() == null ? null : product.getValuationStatus().name(), low,
-                product.isAllowFractionalQuantity(), product.isActive(), demoStockHistory);
+                product.isAllowFractionalQuantity(), product.isActive(), demoStockHistory, hasStockAdded);
     }
 }

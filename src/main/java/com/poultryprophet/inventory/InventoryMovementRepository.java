@@ -23,6 +23,8 @@ public interface InventoryMovementRepository extends JpaRepository<InventoryMove
     boolean existsByFarmIdAndFarmInputLogId(Long farmId, Long farmInputLogId);
     Optional<InventoryMovement> findFirstByFarmIdAndFarmInputLogId(Long farmId, Long farmInputLogId);
     boolean existsByFarmIdAndReversesMovementId(Long farmId, Long movementId);
+    @Query("select distinct m.farmProductId from InventoryMovement m where m.farmId = :farmId and m.movementType in :types")
+    List<Long> findProductsWithStockAdded(@Param("farmId") Long farmId, @Param("types") java.util.Collection<InventoryMovementType> types);
     @Query("select distinct m.farmProductId from InventoryMovement m where m.farmId = :farmId and m.movementType = :type and lower(trim(m.reason)) like 'demo / test data;%'")
     List<Long> findProductsWithDemoStockHistory(@Param("farmId") Long farmId, @Param("type") InventoryMovementType type);
     @Query("""
